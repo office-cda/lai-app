@@ -2,15 +2,10 @@ package io.github.officecda.lai;
 
 import android.Manifest;
 import android.app.Activity;
-import android.content.Context;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.location.LocationManager;
-import android.media.AudioAttributes;
-import android.media.AudioDeviceInfo;
-import android.media.AudioManager;
-import android.media.MediaPlayer;
-import android.media.ToneGenerator;
 import android.media.projection.MediaProjectionConfig;
 import android.media.projection.MediaProjectionManager;
 import android.os.Build;
@@ -18,19 +13,17 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Short-lived dialog that runs one notification action. */
+/** Short-lived dialog that runs one notification action, then hands voice work to VoiceService. */
 public class ActionActivity extends Activity {
     private static final int PERMISSIONS = 1;
     private static final int CAPTURE = 2;
@@ -39,14 +32,7 @@ public class ActionActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private String action;
     private TextView status;
-    private Button stop;
-    private AudioManager audio;
-    private boolean headsetRouted;
     private volatile boolean closed;
-    private Recorder recorder;
-    private Thread worker;
-    private MediaPlayer player;
-    private File speechFile;
     private CancellationSignal locationCancel;
     private boolean ownsAction;
 
@@ -65,30 +51,49 @@ public class ActionActivity extends Activity {
         layout.setPadding(padding, padding, padding, padding);
         status = new TextView(this);
         layout.addView(status);
-        stop = new Button(this);
-        stop.setText("Cancel");
-        stop.setOnClickListener(v -> finish());
-        layout.addView(stop);
+        Button cancel = new Button(this);
+        cancel.setText("Cancel");
+        cancel.setOnClickListener(v -> finish());
+        layout.addView(cancel);
         setContentView(layout);
 
-        action = getIntent().getAction();
-        if (state != null) {
-            finish();
-        } else if (Notifications.SCREENSHOT.equals(action)) {
+        if (state != null) finish();
+        else run(getIntent().getAction());
+    }
+
+    private void run(String requested) {
+        action = requested;
+        if (Notifications.SCREENSHOT.equals(action)) {
             requestScreenshot();
         } else if (Notifications.LOCATION.equals(action)) {
             if (hasLocationPermission()) locate();
             else requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION}, PERMISSIONS);
-        } else if (Notifications.VOICE.equals(action)) {
-            ArrayList<String> missing = new ArrayList<>();
-            if (!granted(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO);
-            if (!granted(Manifest.permission.BLUETOOTH_CONNECT)) missing.add(Manifest.permission.BLUETOOTH_CONNECT);
-            if (missing.isEmpty()) listen();
-            else requestPermissions(missing.toArray(new String[0]), PERMISSIONS);
+        } else if (VoiceService.TALK.equals(action) || VoiceService.HANDS_FREE.equals(action)) {
+            voice();
+        } else if (VoiceService.NOTIFICATIONS.equals(action)) {
+            notifications();
+        } else if (Notifications.MORE.equals(action)) {
+            menu();
         } else {
             finish();
         }
+    }
+
+    private void menu() {
+        String[] labels = {"Send my notifications", "Attach location", "Attach screenshot",
+                "Clear conversation"};
+        String[] actions = {VoiceService.NOTIFICATIONS, Notifications.LOCATION, Notifications.SCREENSHOT};
+        new AlertDialog.Builder(this).setTitle("LAI")
+                .setItems(labels, (dialog, which) -> {
+                    if (which < actions.length) run(actions[which]);
+                    else {
+                        Session.clear();
+                        done("Conversation cleared");
+                    }
+                })
+                .setOnCancelListener(dialog -> finish())
+                .show();
     }
 
     private boolean granted(String permission) {
@@ -100,6 +105,32 @@ public class ActionActivity extends Activity {
                 || granted(Manifest.permission.ACCESS_COARSE_LOCATION);
     }
 
+    private void voice() {
+        ArrayList<String> missing = new ArrayList<>();
+        if (!granted(Manifest.permission.RECORD_AUDIO)) missing.add(Manifest.permission.RECORD_AUDIO);
+        if (!granted(Manifest.permission.BLUETOOTH_CONNECT)) missing.add(Manifest.permission.BLUETOOTH_CONNECT);
+        if (missing.isEmpty()) startVoice();
+        else requestPermissions(missing.toArray(new String[0]), PERMISSIONS);
+    }
+
+    private void notifications() {
+        if (!NotificationReader.allowed(this)) {
+            Toast.makeText(this, "Allow notification access for LAI, then try again", Toast.LENGTH_LONG).show();
+            startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
+            finish();
+        } else if (VoiceService.REALTIME.equals(getSharedPreferences(SettingsActivity.PREFS, MODE_PRIVATE)
+                .getString("voiceMode", ""))) {
+            voice();
+        } else {
+            startVoice();
+        }
+    }
+
+    private void startVoice() {
+        startForegroundService(new Intent(this, VoiceService.class).setAction(action));
+        finish();
+    }
+
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         super.onRequestPermissionsResult(code, permissions, results);
         if (code != PERMISSIONS) return;
@@ -107,7 +138,7 @@ public class ActionActivity extends Activity {
             if (hasLocationPermission()) locate();
             else fail("Location permission denied");
         } else if (granted(Manifest.permission.RECORD_AUDIO)) {
-            listen();
+            startVoice();
         } else {
             fail("Microphone permission denied");
         }
@@ -167,117 +198,6 @@ public class ActionActivity extends Activity {
         }
     }
 
-    private AudioDeviceInfo routeToHeadset() {
-        if (!granted(Manifest.permission.BLUETOOTH_CONNECT)) return null;
-        for (AudioDeviceInfo device : audio.getAvailableCommunicationDevices()) {
-            if (device.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
-                    || device.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET) {
-                audio.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                headsetRouted = true;
-                if (!audio.setCommunicationDevice(device)) break;
-                for (AudioDeviceInfo input : audio.getDevices(AudioManager.GET_DEVICES_INPUTS)) {
-                    if (input.getType() == device.getType()) return input;
-                }
-                break;
-            }
-        }
-        return null;
-    }
-
-    private void releaseHeadset() {
-        if (!headsetRouted) return;
-        audio.clearCommunicationDevice();
-        audio.setMode(AudioManager.MODE_NORMAL);
-        headsetRouted = false;
-    }
-
-    private void listen() {
-        status.setText("Connecting…");
-        audio = getSystemService(AudioManager.class);
-        Context context = getApplicationContext();
-        AudioDeviceInfo microphone = routeToHeadset();
-        recorder = new Recorder();
-        worker = new Thread(() -> {
-            try {
-                LocalAi client = new LocalAi(context);
-                // Bluetooth voice links need a moment before they carry audio.
-                if (microphone != null) Thread.sleep(1200);
-                if (closed) return;
-                ui(() -> {
-                    status.setText(microphone == null
-                            ? "Listening (phone microphone)…" : "Listening (headset)…");
-                    stop.setText("Send");
-                    stop.setOnClickListener(v -> recorder.stop());
-                });
-                beep();
-                byte[] wav = recorder.record(microphone);
-                if (closed) return;
-                ui(() -> {
-                    releaseHeadset();
-                    status.setText("Waiting for LocalAI…");
-                    stop.setText("Cancel");
-                    stop.setOnClickListener(v -> finish());
-                });
-                String text = client.transcribe(wav);
-                if (text.isEmpty()) throw new IllegalStateException("No speech recognized");
-                if (closed) return;
-                Session.Request request = Session.prepare(text);
-                String answer = client.chat(request);
-                if (closed) return;
-                Session.commit(request, answer);
-                byte[] speech = client.speech(answer);
-                ui(() -> play(answer, speech));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (Exception e) {
-                ui(() -> fail(e.getMessage() == null ? "Voice request failed" : e.getMessage()));
-            }
-        });
-        worker.start();
-    }
-
-    private void beep() throws InterruptedException {
-        ToneGenerator tone = new ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70);
-        try {
-            tone.startTone(ToneGenerator.TONE_PROP_BEEP, 150);
-            Thread.sleep(200);
-        } finally {
-            tone.release();
-        }
-    }
-
-    private void ui(Runnable update) {
-        handler.post(() -> {
-            if (!closed && !isFinishing()) update.run();
-        });
-    }
-
-    private void play(String answer, byte[] speech) {
-        status.setText(answer);
-        stop.setText("Stop");
-        try {
-            speechFile = File.createTempFile("answer", ".wav", getCacheDir());
-            try (OutputStream out = new FileOutputStream(speechFile)) {
-                out.write(speech);
-            }
-            player = new MediaPlayer();
-            // Media usage sends playback to the headset's high-quality (A2DP) output.
-            player.setAudioAttributes(new AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
-            player.setDataSource(speechFile.getPath());
-            player.setOnCompletionListener(p -> done("Ready"));
-            player.setOnErrorListener((p, what, extra) -> {
-                fail("Could not play the response");
-                return true;
-            });
-            player.prepare();
-            player.start();
-        } catch (Exception e) {
-            fail("Could not play the response: " + e.getMessage());
-        }
-    }
-
     private void done(String message) {
         Notifications.show(this, message);
         finish();
@@ -289,26 +209,11 @@ public class ActionActivity extends Activity {
         done(message);
     }
 
-    @Override protected void onStop() {
-        super.onStop();
-        // Android only allows microphone use while this dialog is in the foreground.
-        if (recorder != null && player == null && !isChangingConfigurations()) {
-            closed = true;
-            recorder.stop();
-            finish();
-        }
-    }
-
     @Override protected void onDestroy() {
         super.onDestroy();
         closed = true;
         handler.removeCallbacksAndMessages(null);
         if (locationCancel != null) locationCancel.cancel();
-        if (recorder != null) recorder.stop();
-        if (worker != null) worker.interrupt();
-        if (player != null) player.release();
-        if (speechFile != null) speechFile.delete();
-        releaseHeadset();
         if (ownsAction) ACTIVE.set(false);
     }
 }

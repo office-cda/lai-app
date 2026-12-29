@@ -26,8 +26,13 @@ final class LocalAi {
     LocalAi(Context context) throws Exception {
         prefs = context.getSharedPreferences(SettingsActivity.PREFS, Context.MODE_PRIVATE);
         if (prefs.getString("url", "").isEmpty()) throw new IllegalStateException("Configure LAI first");
-        vpn = findVpn(context);
-        if (vpn == null) throw new IllegalStateException("Connect the WireGuard tunnel first");
+        vpn = requireVpn(context);
+    }
+
+    static Network requireVpn(Context context) {
+        Network network = findVpn(context);
+        if (network == null) throw new IllegalStateException("Connect the WireGuard tunnel first");
+        return network;
     }
 
     @SuppressWarnings("deprecation")
