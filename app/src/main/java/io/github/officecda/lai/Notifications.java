@@ -11,7 +11,7 @@ final class Notifications {
     static final String CHANNEL = "assistant";
     static final int ID = 1;
     static final int CAPTURE_ID = 2;
-    static final String VOICE = "voice";
+    static final String MORE = "more";
     static final String LOCATION = "location";
     static final String SCREENSHOT = "screenshot";
 
@@ -28,19 +28,25 @@ final class Notifications {
     }
 
     static void show(Context context, String status) {
+        context.getSystemService(NotificationManager.class).notify(ID, build(context, status));
+    }
+
+    static Notification build(Context context, String status) {
         channel(context);
         PendingIntent settings = PendingIntent.getActivity(context, 0,
                 new Intent(context, SettingsActivity.class),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        Notification notification = new Notification.Builder(context, CHANNEL)
+        return new Notification.Builder(context, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setContentTitle("LAI").setContentText(status).setContentIntent(settings)
                 .setOngoing(true).setOnlyAlertOnce(true)
-                .addAction(new Notification.Action.Builder(null, "Speak", action(context, VOICE, 1)).build())
-                .addAction(new Notification.Action.Builder(null, "Location", action(context, LOCATION, 2)).build())
-                .addAction(new Notification.Action.Builder(null, "Screenshot", action(context, SCREENSHOT, 3)).build())
+                .addAction(new Notification.Action.Builder(null, VoiceService.talkLabel,
+                        action(context, VoiceService.TALK, 1)).build())
+                .addAction(new Notification.Action.Builder(null,
+                        VoiceService.handsFree ? "Hands-free off" : "Hands-free on",
+                        action(context, VoiceService.HANDS_FREE, 2)).build())
+                .addAction(new Notification.Action.Builder(null, "More", action(context, MORE, 3)).build())
                 .build();
-        context.getSystemService(NotificationManager.class).notify(ID, notification);
     }
 
     static Notification capture(Context context) {

@@ -2,21 +2,28 @@ package io.github.officecda.lai;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.WindowManager;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.Spinner;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
 import java.net.URI;
 import java.util.ArrayList;
+import java.util.Arrays;
 
 public class SettingsActivity extends Activity {
     static final String PREFS = "settings";
@@ -28,6 +35,13 @@ public class SettingsActivity extends Activity {
     private EditText ttsModel;
     private EditText voice;
     private EditText apiKey;
+    private EditText rtModel;
+    private EditText wakePhrase;
+    private Spinner mic;
+    private Spinner voiceMode;
+    private static final String[] MICS = {AudioRoute.AUTO, AudioRoute.PHONE, AudioRoute.BLUETOOTH};
+    private static final String[] MODES = {"single", VoiceService.REALTIME};
+    private static volatile boolean downloading;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -39,8 +53,8 @@ public class SettingsActivity extends Activity {
         int padding = (int) (20 * getResources().getDisplayMetrics().density);
         layout.setPadding(padding, padding, padding, padding);
         TextView info = new TextView(this);
-        info.setText("Use the notification to speak, or to attach your location or a screenshot "
-                + "to the next spoken message.");
+        info.setText("Use the notification to talk, switch hands-free on, or (under More) send your "
+                + "notifications, location or a screenshot.");
         layout.addView(info);
         url = field("LocalAI base URL (e.g. http://10.0.0.2:8080)", "url", "");
         model = field("Chat model (vision-capable for screenshots)", "model", "");
@@ -49,7 +63,16 @@ public class SettingsActivity extends Activity {
         voice = field("Voice (optional)", "voice", "");
         apiKey = field("API key (optional)", "key", "");
         apiKey.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        mic = spinner("Microphone", "mic", MICS,
+                new String[]{"Auto (headset if connected)", "Phone", "Bluetooth headset"});
+        voiceMode = spinner("Conversation", "voiceMode", MODES,
+                new String[]{"Single question", "Realtime (open mic, can interrupt)"});
+        rtModel = field("Realtime pipeline model (for realtime)", "rtModel", "");
+        wakePhrase = field("Wake phrase (blank: headset button only)", "wakePhrase", "computer");
         button("Save and enable notification", this::save);
+        button("Download wake word model (about 40 MB, English)", this::downloadModel);
+        button("Allow notification access", () ->
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         button("Clear conversation and attachments", () -> {
             Session.clear();
             Toast.makeText(this, "Conversation cleared", Toast.LENGTH_SHORT).show();
@@ -71,6 +94,42 @@ public class SettingsActivity extends Activity {
         return field;
     }
 
+    private Spinner spinner(String label, String key, String[] values, String[] names) {
+        TextView title = new TextView(this);
+        title.setText(label);
+        layout.addView(title);
+        Spinner spinner = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        spinner.setAdapter(adapter);
+        spinner.setSelection(Math.max(0, Arrays.asList(values).indexOf(prefs.getString(key, values[0]))));
+        layout.addView(spinner);
+        return spinner;
+    }
+
+    private void downloadModel() {
+        if (downloading) {
+            Toast.makeText(this, "Download already running", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        downloading = true;
+        Toast.makeText(this, "Downloading wake word model…", Toast.LENGTH_SHORT).show();
+        Context context = getApplicationContext();
+        new Thread(() -> {
+            String result;
+            try {
+                WakeWord.install(context);
+                result = "Wake word model installed";
+            } catch (IOException e) {
+                result = "Download failed: " + e.getMessage();
+            } finally {
+                downloading = false;
+            }
+            String message = result;
+            runOnUiThread(() -> Toast.makeText(context, message, Toast.LENGTH_LONG).show());
+        }).start();
+    }
+
     private void button(String label, Runnable action) {
         Button button = new Button(this);
         button.setText(label);
@@ -89,6 +148,11 @@ public class SettingsActivity extends Activity {
             Toast.makeText(this, "Enter a valid HTTP(S) URL and all model names", Toast.LENGTH_LONG).show();
             return;
         }
+        if (MODES[voiceMode.getSelectedItemPosition()].equals(VoiceService.REALTIME)
+                && value(rtModel).isEmpty()) {
+            Toast.makeText(this, "Enter the realtime pipeline model", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!base.equals(prefs.getString("url", "")) || !value(model).equals(prefs.getString("model", ""))
                 || !value(apiKey).equals(prefs.getString("key", ""))) Session.clear();
         prefs.edit().putString("url", base)
@@ -96,6 +160,10 @@ public class SettingsActivity extends Activity {
                 .putString("sttModel", value(sttModel))
                 .putString("ttsModel", value(ttsModel))
                 .putString("voice", value(voice))
+                .putString("mic", MICS[mic.getSelectedItemPosition()])
+                .putString("voiceMode", MODES[voiceMode.getSelectedItemPosition()])
+                .putString("rtModel", value(rtModel))
+                .putString("wakePhrase", value(wakePhrase))
                 .putString("key", value(apiKey)).apply();
         ArrayList<String> missing = new ArrayList<>();
         if (Build.VERSION.SDK_INT >= 33) addIfMissing(missing, Manifest.permission.POST_NOTIFICATIONS);

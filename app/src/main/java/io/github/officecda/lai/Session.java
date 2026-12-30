@@ -28,6 +28,30 @@ final class Session {
     static synchronized void setLocation(String value) { location = value; }
     static synchronized void setImage(String value) { image = value; }
 
+    /** Removes and returns {location, image}, or null when nothing is pending. */
+    static synchronized String[] takeAttachments() {
+        if (location == null && image == null) return null;
+        String[] attached = {location, image};
+        location = null;
+        image = null;
+        return attached;
+    }
+
+    /** Adds a finished realtime exchange to the history. */
+    static synchronized void record(String user, String answer) throws JSONException {
+        append(new JSONObject().put("role", "user")
+                .put("content", user == null || user.isEmpty() ? "(spoken message)" : user), answer);
+    }
+
+    private static void append(JSONObject user, String answer) throws JSONException {
+        messages.put(user);
+        messages.put(new JSONObject().put("role", "assistant").put("content", answer));
+        while (messages.length() > 20) {
+            messages.remove(0);
+            messages.remove(0);
+        }
+    }
+
     static synchronized void clear() {
         messages = new JSONArray();
         location = null;
@@ -56,12 +80,7 @@ final class Session {
 
     static synchronized void commit(Request request, String answer) throws JSONException {
         if (request.generation != generation) return;
-        messages.put(request.user);
-        messages.put(new JSONObject().put("role", "assistant").put("content", answer));
-        while (messages.length() > 20) {
-            messages.remove(0);
-            messages.remove(0);
-        }
+        append(request.user, answer);
         if (Objects.equals(location, request.location)) location = null;
         if (Objects.equals(image, request.image)) image = null;
     }
