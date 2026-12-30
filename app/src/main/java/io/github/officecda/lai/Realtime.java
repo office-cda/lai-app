@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -46,6 +47,7 @@ final class Realtime extends WebSocketListener {
     private String responseId = "";
     private String interrupted = "";
     private volatile String heard;
+    private volatile Consumer<String> warning;
 
     void stop() {
         stopped = true;
@@ -62,7 +64,9 @@ final class Realtime extends WebSocketListener {
     }
 
     /** Blocks until stopped, 30 s of silence, or a connection error. */
-    void run(Context context, AudioRoute route, String firstMessage, Runnable connected) throws Exception {
+    void run(Context context, AudioRoute route, String firstMessage, Runnable connected,
+            Consumer<String> warning) throws Exception {
+        this.warning = warning;
         SharedPreferences prefs = context.getSharedPreferences(SettingsActivity.PREFS, Context.MODE_PRIVATE);
         String model = prefs.getString("rtModel", "");
         if (model.isEmpty()) throw new IllegalStateException("Set the realtime pipeline model first");
@@ -218,6 +222,7 @@ final class Realtime extends WebSocketListener {
                 case "error":
                     // Errors after startup (e.g. a rejected item) do not end the conversation.
                     if (ready.getCount() > 0) fail("Realtime error: " + event.text);
+                    else if (!stopped) warning.accept(event.text);
                     break;
                 default:
                     break;

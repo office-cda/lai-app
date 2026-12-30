@@ -77,3 +77,5 @@ Requires JDK 17 and the Android SDK (platform 35).
 ```
 
 The APK is written to `app/build/outputs/apk/debug/`. GitHub Actions uploads it as `lai-debug-apk`.
+Each CI run signs with a new debug key, so uninstall the previous build before installing a new one
+(settings and the wake word model must then be set up again).

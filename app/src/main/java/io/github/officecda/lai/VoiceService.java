@@ -38,6 +38,8 @@ public class VoiceService extends Service {
     private static final class Job {
         final Kind kind;
         volatile boolean cancelled;
+        /** False while a wake job is only waiting for the phrase. */
+        volatile boolean conversing;
         volatile Recorder recorder;
         volatile Realtime realtime;
         Thread thread;
@@ -74,6 +76,10 @@ public class VoiceService extends Service {
             startForeground(Notifications.ID, Notifications.build(this, lastStatus), type);
         } catch (RuntimeException e) {
             message("Android blocked background microphone use. Tap Talk again.");
+            // Android kills the app if a started foreground service never enters the foreground.
+            startForeground(Notifications.ID, Notifications.build(this, "Ready"),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            stopForeground(STOP_FOREGROUND_DETACH);
             stopSelf();
             return START_NOT_STICKY;
         }
@@ -96,7 +102,7 @@ public class VoiceService extends Service {
 
     /** Talk button and headset button: start, send the recording, or stop. */
     private void talk() {
-        if (job == null || job.kind == Kind.WAKE && job.recorder == null && job.realtime == null) {
+        if (job == null || job.kind == Kind.WAKE && !job.conversing) {
             start(Kind.TALK, this::converse);
         } else if (job.recorder != null) {
             job.recorder.stop();
@@ -194,7 +200,20 @@ public class VoiceService extends Service {
             try (AudioRoute route = AudioRoute.open(this, choice, false)) {
                 if (!WakeWord.await(this, route, phrase, () -> current.cancelled)) return;
             }
-            converse(current);
+            current.conversing = true;
+            try {
+                converse(current);
+            } catch (InterruptedException e) {
+                throw e;
+            } catch (Exception e) {
+                // Silence or a server error must not turn hands-free off.
+                if (!current.cancelled) {
+                    String problem = e.getMessage() == null ? "Voice request failed" : e.getMessage();
+                    handler.post(() -> message(problem));
+                }
+            } finally {
+                current.conversing = false;
+            }
         }
     }
 
@@ -217,7 +236,7 @@ public class VoiceService extends Service {
             conversation.run(this, route, firstMessage, () -> {
                 beep();
                 status(route.headset ? "Conversation (headset)…" : "Conversation (phone microphone)…");
-            });
+            }, problem -> status("LocalAI: " + problem));
         } finally {
             current.realtime = null;
             talkLabel = "Talk";
